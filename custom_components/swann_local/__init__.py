@@ -1,16 +1,21 @@
-"""UI-configured local Swann camera discovery."""
+"""UI-configured local Swann camera discovery and alarms."""
+
+import asyncio
+from contextlib import suppress
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_HOST, CONF_PASSWORD, CONF_USERNAME, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from swann.http import SwannHttpClient
 
 from .api import SwannApi
 from .const import CONF_HTTP_PORT, DEFAULT_HTTP_PORT, DOMAIN
 from .coordinator import SwannCoordinator
+from .events import SwannEvents
 
-PLATFORMS = [Platform.CAMERA]
+PLATFORMS = [Platform.CAMERA, Platform.BINARY_SENSOR]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -29,13 +34,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         configuration_url=f"http://{api.host}:{api.port}",
     )
     coordinator.recorder_device_id = device.id
+    coordinator.events = SwannEvents(lambda: SwannHttpClient(
+        api.host, port=api.port, username=entry.data[CONF_USERNAME],
+        password=entry.data[CONF_PASSWORD], timeout=40,
+        websession=async_get_clientsession(hass),
+    ))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    coordinator.event_task = entry.async_create_background_task(
+        hass, coordinator.events.run(), "Swann local events")
     entry.async_on_unload(entry.add_update_listener(async_reload_entry))
     return True
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    unloaded = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    if unloaded:
+        entry.runtime_data.event_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await entry.runtime_data.event_task
+    return unloaded
 
 
 async def async_reload_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
