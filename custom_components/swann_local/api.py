@@ -1,0 +1,159 @@
+"""Read-only metadata adapter for Swann/RaySharp firmware variants.
+
+pyswann 0.0.29 handles Digest login, cookies and CSRF. Its typed metadata
+parser expects fields absent on NVR8-8580 firmware and misreads Online as
+disabled. Keep the version-pinned raw transport dependency isolated here.
+"""
+
+import asyncio
+import re
+from dataclasses import dataclass
+from urllib.parse import quote, urlsplit, urlunsplit
+
+from aiohttp import ClientSession
+from swann.exceptions import HttpApiError
+from swann.http import SwannHttpClient
+
+
+class InvalidAuth(Exception):
+    """The recorder rejected the credentials."""
+
+
+class CannotConnect(Exception):
+    """Recorder metadata could not be read."""
+
+
+@dataclass(frozen=True)
+class Channel:
+    number: int
+    name: str
+    online: bool
+    main_description: str
+    sub_description: str
+    main_url: str | None = None
+    sub_url: str | None = None
+
+
+@dataclass(frozen=True)
+class Recorder:
+    identifier: str
+    name: str
+    model: str
+    firmware: str
+    hardware: str
+    channel_slots: int
+    channels: tuple[Channel, ...]
+    rtsp_port: int
+
+
+def parse_recorder(system: dict, channels: dict, network: dict, host: str) -> Recorder:
+    """Normalize the metadata actually returned by older NVRs."""
+    raw_channels = channels.get("channel_info")
+    if not isinstance(raw_channels, dict):
+        raise CannotConnect("Missing channel metadata")
+    parsed = []
+    for key, value in raw_channels.items():
+        match = re.fullmatch(r"CH(\d+)", str(key))
+        if not match or not isinstance(value, dict):
+            raise CannotConnect("Invalid channel metadata")
+        number = int(match[1])
+        if number < 1:
+            raise CannotConnect("Invalid channel number")
+        state = str(value.get("state", "")).casefold()
+        # Only omit slots explicitly reported as unused. Keep an offline
+        # camera's entity so IDs and dashboard references survive an outage.
+        if state in {"disable", "disabled", "unused", "empty", "nonsupport"}:
+            continue
+        parsed.append(Channel(
+            number=number,
+            name=str(value.get("alias") or f"Camera {number}"),
+            online=state in {"online", "enable", "enabled", "connected"},
+            main_description=str(value.get("mainstream", "")),
+            sub_description=str(value.get("substream", "")),
+            main_url=value.get("mainstream_url"),
+            sub_url=value.get("substream_url"),
+        ))
+    mac = str(system.get("mac_address") or "").strip().lower()
+    serial = str(system.get("serial_number") or "").strip()
+    identifier = re.sub(r"[^a-f0-9]", "", mac) if mac else serial
+    # Host fallback supports firmware that publishes neither identifier.
+    # Reconfigure retains the existing entry ID if the host later changes.
+    identifier = identifier or host.casefold()
+    port = 554
+    for item in network.get("port", []):
+        if isinstance(item, dict) and str(item.get("service", "")).casefold() == "rtsp":
+            try:
+                candidate = int(item["internal_port"])
+                if 1 <= candidate <= 65535:
+                    port = candidate
+            except (KeyError, TypeError, ValueError):
+                pass
+    return Recorder(
+        identifier=identifier,
+        name=str(system.get("device_name") or "Swann recorder"),
+        model=str(system.get("device_type") or "Swann recorder"),
+        firmware=str(system.get("software_version") or ""),
+        hardware=str(system.get("hardware_version") or ""),
+        channel_slots=int(channels.get("channel_max", len(parsed))),
+        channels=tuple(sorted(parsed, key=lambda channel: channel.number)),
+        rtsp_port=port,
+    )
+
+
+def stream_url(host: str, username: str, password: str, channel: Channel,
+               stream: str, port: int) -> str:
+    """Use an explicit recorder URL, otherwise its proven NVR channel path."""
+    explicit = channel.sub_url if stream == "sub" else channel.main_url
+    index = 1 if stream == "sub" else 0
+    if explicit:
+        parsed = urlsplit(explicit)
+        if parsed.scheme in {"rtsp", "rtmp"} and parsed.hostname == host:
+            # Use the configured local address and credentials, rather than
+            # allowing metadata to redirect recorder credentials elsewhere.
+            port = parsed.port or port
+            path, query = parsed.path, parsed.query
+            scheme = parsed.scheme
+        else:
+            raise CannotConnect("Recorder supplied an invalid stream URL")
+    else:
+        path, query, scheme = f"/ch{channel.number:02d}/{index}", "", "rtsp"
+    address = f"[{host}]" if ":" in host else host
+    auth = f"{quote(username, safe='')}:{quote(password, safe='')}@"
+    return urlunsplit((scheme, f"{auth}{address}:{port}", path, query, ""))
+
+
+class SwannApi:
+    """Short-lived metadata sessions; event subscriptions are not started."""
+
+    def __init__(self, host: str, port: int, username: str, password: str,
+                 session: ClientSession) -> None:
+        self.host = host
+        self.port = port
+        self._client = SwannHttpClient(host, port, username=username,
+                                       password=password, websession=session)
+        self._lock = asyncio.Lock()
+
+    async def fetch(self) -> Recorder:
+        """Authenticate and read channels, then release the recorder session."""
+        async with self._lock:
+            try:
+                async with asyncio.timeout(40):
+                    try:
+                        await self._client.login()
+                    except HttpApiError as error:
+                        if "authentication was rejected" in str(error).casefold():
+                            raise InvalidAuth from error
+                        raise
+                    system, _ = await self._client._post("/API/SystemInfo/Base/Get")
+                    channels, _ = await self._client._post("/API/SystemInfo/Channel/Get")
+                    try:
+                        network, _ = await self._client._post("/API/NetworkConfig/NetBase/Get")
+                    except HttpApiError:
+                        network = {}
+                    return parse_recorder(system, channels, network, self.host)
+            except InvalidAuth:
+                raise
+            except (HttpApiError, OSError, TimeoutError, TypeError, ValueError, KeyError) as error:
+                raise CannotConnect from error
+            finally:
+                await self._client.close()

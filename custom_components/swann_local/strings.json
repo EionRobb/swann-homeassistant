@@ -1,0 +1,17 @@
+{
+  "title": "Swann Local",
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to your Swann recorder",
+        "description": "Enter the recorder's local address and device login. Connected cameras will be discovered automatically.",
+        "data": {"host": "Recorder address", "http_port": "Web port", "username": "Username", "password": "Password"}
+      },
+      "reauth_confirm": {"title": "Reconnect to your Swann recorder", "description": "Enter the updated recorder password.", "data": {"password": "Password"}},
+      "reconfigure": {"title": "Update recorder connection", "data": {"host": "Recorder address", "http_port": "Web port", "username": "Username", "password": "Password"}}
+    },
+    "error": {"cannot_connect": "Could not read the recorder. Check its address, web port and network connection.", "invalid_auth": "The recorder rejected the username or password."},
+    "abort": {"already_configured": "This recorder is already configured.", "different_recorder": "This address belongs to a different recorder.", "reauth_successful": "Recorder login updated.", "reconfigure_successful": "Recorder connection updated."}
+  },
+  "options": {"step": {"init": {"title": "Camera streams", "description": "Main streams provide full quality. Sub streams use less bandwidth. Leave the RTSP port empty to use the port reported by the recorder.", "data": {"stream": "Stream quality", "rtsp_port": "RTSP port override"}}}}
+}

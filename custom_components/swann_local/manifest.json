@@ -1,0 +1,12 @@
+{
+  "domain": "swann_local",
+  "name": "Swann Local",
+  "version": "0.1.0",
+  "config_flow": true,
+  "documentation": "https://pypi.org/project/pyswann/",
+  "dependencies": ["stream"],
+  "requirements": ["pyswann==0.0.29"],
+  "codeowners": [],
+  "iot_class": "local_polling",
+  "integration_type": "hub"
+}
