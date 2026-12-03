@@ -49,12 +49,42 @@ def alarm_states(data: dict) -> dict[tuple[int, str], bool]:
     return result
 
 
+def channel_health(data: dict) -> tuple[dict[int, bool], dict[int, bool]]:
+    """Decode explicit connection/video-loss fields in the same event feed."""
+    online, loss = {}, {}
+    alarms = data.get("alarm_list", [])
+    for alarm in alarms if isinstance(alarms, list) else []:
+        channels = alarm.get("channel_alarm", []) if isinstance(alarm, dict) else []
+        for item in channels if isinstance(channels, list) else []:
+            if not isinstance(item, dict):
+                continue
+            channel = item.get("channel")
+            if not isinstance(channel, str) or not channel.startswith("CH"):
+                continue
+            try:
+                number = int(channel[2:])
+            except ValueError:
+                continue
+            if not 1 <= number <= 32:
+                continue
+            if isinstance(item.get("videoloss"), bool):
+                loss[number] = item["videoloss"]
+            connection = item.get("camera_connect_status")
+            if isinstance(connection, dict):
+                state = connection.get("connect_status")
+                if isinstance(state, str) and state in {"Online", "Offline", "NotConfigured"}:
+                    online[number] = state == "Online"
+    return online, loss
+
+
 class SwannEvents:
     """Reconnect a local event reader and notify subscribers on state changes."""
 
     def __init__(self, client_factory: Callable[[], SwannHttpClient]) -> None:
         self._factory = client_factory
         self.states: dict[tuple[int, str], bool] = {}
+        self.channel_online: dict[int, bool] = {}
+        self.video_loss: dict[int, bool] = {}
         self.connected = False
         self._listeners: set[Callable[[], None]] = set()
 
@@ -77,6 +107,7 @@ class SwannEvents:
         # Never use the library's fallback cursor numbers on this recorder.
         cursor = {key: data[key] for key in ("reader_id", "sequence", "lap_number")}
         self.states = alarm_states(data)
+        self.channel_online, self.video_loss = channel_health(data)
         self.connected = True
         self._notify()
         while True:
@@ -89,8 +120,16 @@ class SwannEvents:
             }, timeout=40)
             cursor.update({key: data[key] for key in cursor if key in data})
             changes = alarm_states(data)
-            if any(self.states.get(key) != value for key, value in changes.items()):
-                self.states.update(changes)
+            online, loss = channel_health(data)
+            changed = any(target.get(key) != value
+                          for target, values in ((self.states, changes),
+                                                 (self.channel_online, online),
+                                                 (self.video_loss, loss))
+                          for key, value in values.items())
+            self.states.update(changes)
+            self.channel_online.update(online)
+            self.video_loss.update(loss)
+            if changed:
                 self._notify()
             # Bound requests even if firmware responds immediately with no changes.
             await asyncio.sleep(0.2)
@@ -112,6 +151,8 @@ class SwannEvents:
                 had_connection = self.connected
                 self.connected = False
                 self.states.clear()
+                self.channel_online.clear()
+                self.video_loss.clear()
                 self._notify()
                 try:
                     async with asyncio.timeout(5):

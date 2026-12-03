@@ -24,7 +24,7 @@ class SwannCoordinator(DataUpdateCoordinator[Recorder]):
 
     def __init__(self, hass: HomeAssistant, entry: ConfigEntry, api: SwannApi) -> None:
         super().__init__(hass, _LOGGER, config_entry=entry, name="Swann Local",
-                         update_interval=timedelta(minutes=5), always_update=False)
+                         update_interval=timedelta(minutes=1), always_update=False)
         self.api = api
 
     async def _async_update_data(self) -> Recorder:

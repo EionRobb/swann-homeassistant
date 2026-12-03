@@ -8,7 +8,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from .api import Channel, stream_url
+from .api import Channel, detection_settings, stream_url
 from .const import CONF_RTSP_PORT, CONF_STREAM, DEFAULT_STREAM, DOMAIN
 from .coordinator import SwannCoordinator
 
@@ -86,4 +86,5 @@ class SwannCamera(CoordinatorEntity[SwannCoordinator], Camera):
         channel = self.channel
         return {"channel": self._number,
                 "main_stream": channel.main_description if channel else None,
-                "sub_stream": channel.sub_description if channel else None}
+                "sub_stream": channel.sub_description if channel else None,
+                "detection_settings": detection_settings(self.coordinator.data, self._number)}

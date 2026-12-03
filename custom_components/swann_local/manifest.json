@@ -1,7 +1,7 @@
 {
   "domain": "swann_local",
   "name": "Swann Local",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "config_flow": true,
   "documentation": "https://github.com/EionRobb/swann-homeassistant/#readme",
   "issue_tracker": "https://github.com/EionRobb/swann-homeassistant/issues",

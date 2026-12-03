@@ -5,10 +5,13 @@ from homeassistant.components.binary_sensor import (
     BinarySensorEntity,
 )
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
+from .api import detection_settings
 from .const import DOMAIN
 
 
@@ -17,10 +20,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry,
     coordinator = entry.runtime_data
     feed = coordinator.events
     known: set[tuple[int, str]] = set()
+    status_channels: set[int] = set()
+    async_add_entities([SwannStatus(coordinator, entry, "recorder"),
+                        SwannStatus(coordinator, entry, "events")])
 
     @callback
     def discover() -> None:
         channels = {channel.number: channel for channel in coordinator.data.channels}
+        new_channels = set(channels) - status_channels
+        status_channels.update(new_channels)
+        async_add_entities(SwannStatus(coordinator, entry, kind, number)
+                           for number in sorted(new_channels)
+                           for kind in ("connected", "recording", "video_loss"))
         keys = {(number, "motion") for number in channels} | set(feed.states)
         new = keys - known
         known.update(key for key in new if key[0] in channels)
@@ -30,6 +41,80 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry,
     discover()
     entry.async_on_unload(feed.subscribe(discover))
     entry.async_on_unload(coordinator.async_add_listener(discover))
+
+
+class SwannStatus(CoordinatorEntity, BinarySensorEntity):
+    """Recorder and channel connectivity or polled recording status."""
+
+    _attr_has_entity_name = True
+
+    def __init__(self, coordinator, entry, kind, number=None):
+        super().__init__(coordinator)
+        self.kind, self.number = kind, number
+        identifier = entry.unique_id or coordinator.data.identifier
+        device = identifier if number is None else f"{identifier}_channel_{number}"
+        self._attr_unique_id = f"{device}_{kind}"
+        self._attr_device_info = DeviceInfo(identifiers={(DOMAIN, device)})
+        self._attr_name = {"recorder": "Recorder connection", "events": "Event connection",
+                           "connected": "Connection", "recording": "Recording",
+                           "video_loss": "Video loss"}[kind]
+        if kind == "video_loss":
+            self._attr_device_class = BinarySensorDeviceClass.PROBLEM
+            self._attr_entity_category = EntityCategory.DIAGNOSTIC
+        elif kind != "recording":
+            self._attr_device_class = BinarySensorDeviceClass.CONNECTIVITY
+            self._attr_entity_category = EntityCategory.DIAGNOSTIC
+        else:
+            self._attr_icon = "mdi:record-rec"
+
+    async def async_added_to_hass(self):
+        await super().async_added_to_hass()
+        if self.kind in {"events", "connected", "video_loss"}:
+            self.async_on_remove(self.coordinator.events.subscribe(self.async_write_ha_state))
+
+    @property
+    def available(self):
+        if self.number is None:
+            return True
+        if self.kind == "video_loss":
+            return self.coordinator.events.connected
+        return super().available
+
+    @property
+    def is_on(self):
+        data = self.coordinator.data
+        if self.kind == "recorder":
+            return self.coordinator.last_update_success
+        if self.kind == "events":
+            return self.coordinator.events.connected
+        if self.kind == "video_loss":
+            return self.coordinator.events.video_loss.get(self.number)
+        if self.kind == "connected":
+            if self.coordinator.events.connected and self.number in self.coordinator.events.channel_online:
+                return self.coordinator.events.channel_online[self.number]
+            channel = next((c for c in data.channels if c.number == self.number), None)
+            return channel.online if channel else None
+        status = next((r for r in data.recordings or () if r.channel == self.number), None)
+        return status.recording if status else None
+
+    @property
+    def extra_state_attributes(self):
+        data = self.coordinator.data
+        if self.kind == "recorder":
+            return {"host": self.coordinator.api.host, "web_port": self.coordinator.api.port,
+                    "services": dict(data.services), "channel_slots": data.channel_slots,
+                    "detection_settings": {str(c.number): detection_settings(data, c.number)
+                                           for c in data.channels}}
+        if self.number is None:
+            return {}
+        result = {"channel": self.number}
+        if self.kind == "recording":
+            status = next((r for r in data.recordings or () if r.channel == self.number), None)
+            if status:
+                result.update({"recording_enabled": status.record_switch,
+                               "stream_type": status.stream_type, "resolution": status.resolution,
+                               "frame_rate": status.fps, "bitrate": status.bitrate})
+        return result
 
 
 class SwannAlarm(BinarySensorEntity):

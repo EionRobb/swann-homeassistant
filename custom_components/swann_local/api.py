@@ -7,12 +7,18 @@ disabled. Keep the version-pinned raw transport dependency isolated here.
 
 import asyncio
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from time import monotonic
 from urllib.parse import quote, urlsplit, urlunsplit
 
 from aiohttp import ClientSession
 from swann.exceptions import HttpApiError
-from swann.http import SwannHttpClient
+from swann.http import (
+    DiskMetadata,
+    HttpRecordingStatus,
+    IntelligentAlarmConfiguration,
+    SwannHttpClient,
+)
 
 
 class InvalidAuth(Exception):
@@ -44,6 +50,36 @@ class Recorder:
     channel_slots: int
     channels: tuple[Channel, ...]
     rtsp_port: int
+    disks: tuple[DiskMetadata, ...] | None = None
+    recordings: tuple[HttpRecordingStatus, ...] | None = None
+    alarm_configurations: tuple[IntelligentAlarmConfiguration, ...] | None = None
+    overwrite: str | None = None
+    services: tuple[tuple[str, int], ...] = ()
+
+
+def detection_settings(recorder: Recorder, number: int) -> dict:
+    """Only expose settings actually reported, never infer unsupported alarms."""
+    result = {}
+    for configuration in recorder.alarm_configurations or ():
+        if configuration.error:
+            continue
+        for channel in configuration.channels:
+            if channel.channel != number:
+                continue
+            settings = {key: value for key, value in {
+                "enabled": channel.enabled, "sensitivity": channel.sensitivity,
+                "detection_type": channel.detection_type,
+                "uses_ai_parameters": channel.uses_ai_parameters,
+                "unavailable_reason": channel.unavailable_reason,
+            }.items() if value is not None}
+            if channel.rules:
+                settings["rules"] = [{"number": rule.number, "enabled": rule.enabled,
+                                      "type": rule.rule_type,
+                                      "points": [{"x": p.x, "y": p.y} for p in rule.points]}
+                                     for rule in channel.rules]
+            if settings:
+                result[str(configuration.alarm_type)] = settings
+    return result
 
 
 def parse_recorder(system: dict, channels: dict, network: dict, host: str) -> Recorder:
@@ -97,6 +133,11 @@ def parse_recorder(system: dict, channels: dict, network: dict, host: str) -> Re
         channel_slots=int(channels.get("channel_max", len(parsed))),
         channels=tuple(sorted(parsed, key=lambda channel: channel.number)),
         rtsp_port=port,
+        services=tuple((str(item["service"]), item["internal_port"])
+                       for item in network.get("port", [])
+                       if isinstance(item, dict) and isinstance(item.get("service"), str)
+                       and type(item.get("internal_port")) is int
+                       and 1 <= item["internal_port"] <= 65535),
     )
 
 
@@ -132,6 +173,16 @@ class SwannApi:
         self._client = SwannHttpClient(host, port, username=username,
                                        password=password, websession=session)
         self._lock = asyncio.Lock()
+        self._alarms = None
+        self._alarm_checked = float("-inf")
+
+    async def _optional(self, operation):
+        """Optional firmware features must never make working cameras unavailable."""
+        try:
+            async with asyncio.timeout(8):
+                return await operation()
+        except (HttpApiError, OSError, TimeoutError, TypeError, ValueError, KeyError):
+            return None
 
     async def fetch(self) -> Recorder:
         """Authenticate and read channels, then release the recorder session."""
@@ -150,7 +201,17 @@ class SwannApi:
                         network, _ = await self._client._post("/API/NetworkConfig/NetBase/Get")
                     except HttpApiError:
                         network = {}
-                    return parse_recorder(system, channels, network, self.host)
+                    recorder = parse_recorder(system, channels, network, self.host)
+                    disk_result = await self._optional(self._client.fetch_disk_info)
+                    recordings = await self._optional(self._client.fetch_recording_status)
+                    if monotonic() - self._alarm_checked >= 300:
+                        self._alarms = await self._optional(self._client.fetch_alarm_configurations)
+                        self._alarm_checked = monotonic()
+                    return replace(recorder,
+                                   disks=disk_result[0] if disk_result is not None else None,
+                                   overwrite=str(disk_result[1]["over_write"])
+                                   if disk_result and disk_result[1].get("over_write") is not None else None,
+                                   recordings=recordings, alarm_configurations=self._alarms)
             except InvalidAuth:
                 raise
             except (HttpApiError, OSError, TimeoutError, TypeError, ValueError, KeyError) as error:

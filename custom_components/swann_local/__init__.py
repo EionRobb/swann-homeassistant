@@ -15,7 +15,7 @@ from .const import CONF_HTTP_PORT, DEFAULT_HTTP_PORT, DOMAIN
 from .coordinator import SwannCoordinator
 from .events import SwannEvents
 
-PLATFORMS = [Platform.CAMERA, Platform.BINARY_SENSOR]
+PLATFORMS = [Platform.CAMERA, Platform.BINARY_SENSOR, Platform.SENSOR]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
