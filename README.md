@@ -1,8 +1,50 @@
+<p align="center">
+  <img src="custom_components/swann_local/brand/logo.png" alt="Swann" width="480">
+</p>
+
 # Swann Local for Home Assistant
 
 An initial custom integration for Swann/RaySharp recorders. Configure the recorder address, web port and local credentials once under Settings → Devices & services → Add integration → Swann Local. It creates a recorder device and a camera device/entity for each connected channel. No camera YAML is required.
 
-Install `custom_components/swann_local` into Home Assistant's `custom_components` directory and restart Home Assistant. For the tested NVR8-8580 the web port is 85. The recorder credentials are device credentials, rather than a Swann cloud account.
+## Installation
+
+### Install using HACS
+
+The HACS link below is prepared for publication at `EionRobb/swann-homeassistant`.
+Until that GitHub repository is published, use the manual installation steps.
+
+[![Open Swann Local in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=EionRobb&repository=swann-homeassistant&category=integration)
+
+Once published, add `https://github.com/EionRobb/swann-homeassistant` under
+**HACS → Custom repositories**, with the category **Integration**.
+
+1. Click the badge above or open **Swann Local** in HACS.
+2. Select **Download**, choose the version, and confirm the download.
+3. Restart Home Assistant.
+
+HACS must already be installed. See the [HACS documentation](https://www.hacs.xyz/docs/use/)
+for installation and availability on your Home Assistant version.
+
+### Install manually
+
+1. Download this repository and extract the archive, or use a local checkout.
+2. Open your Home Assistant configuration directory—the folder containing `configuration.yaml`.
+3. Create a `custom_components` directory there if it does not already exist.
+4. Copy the entire `custom_components/swann_local` folder from this repository into it, including the translation files. The final path should be `custom_components/swann_local/manifest.json`.
+5. Restart Home Assistant. If the integration does not appear when adding it, refresh the browser and clear its cache.
+
+To update manually, replace the installed `swann_local` folder with the new version and restart Home Assistant. Your existing integration configuration is stored separately by Home Assistant.
+
+### Set up the recorder
+
+1. Go to **Settings → Devices & services → Add integration → Swann Local**.
+2. Enter the recorder's local IP address or hostname, web port, username and password. For the tested NVR8-8580, the web port is **85**; use the port configured on your recorder if it differs.
+3. Use the recorder's local device credentials, such as the `admin` account used in the Swann desktop app.
+4. Submit the form. Swann Local creates the recorder device, connected cameras and motion sensors automatically. AI alarm sensors appear when their alarm type is reported.
+
+Home Assistant must be able to reach the recorder on the local network. Stream options are available from the integration's **Configure** menu. No per-camera YAML is needed.
+
+## How it works
 
 The native local web API discovers cameras and reads recorder information through pyswann 0.0.29. An adapter handles older NVR firmware that reports channel states as `Online` and omits fields required by pyswann's typed metadata parser. Metadata sessions are released after each refresh. Metadata refreshes every five minutes and newly connected channels are added automatically. Offline channels retain stable entity IDs.
 
@@ -14,4 +56,12 @@ Reconfigure updates the recorder address or login. Authentication failures initi
 
 This version covers local login, automatic camera discovery, recorder information, stream selection, camera video and recorder alarm states. Recording-library browsing and native video demultiplexing are not implemented. Existing manually configured camera entities are left in place so dashboard migration can be checked before removing them.
 
+## Development
+
 Development checks: `python -m pytest tests` and `ruff check custom_components tests`. Integration behavior must also be validated on the target Home Assistant runtime.
+
+## Artwork
+
+The Swann wordmark and emblem come from the [official Swann Australia website](https://au.swann.com/). The source wordmark is retained in `assets/swann-logo-white.png`; the blue emblem is extracted from that artwork for the square icon. PNG versions in `custom_components/swann_local/brand/` provide integration branding in Home Assistant 2026.3 and newer, including dark-theme and high-resolution variants. Copy this folder along with the integration when installing manually. The PNGs can be rebuilt with Pillow using `python tools/render_brand.py`.
+
+Swann's logo and trademarks belong to their respective owners. This community integration is not affiliated with or endorsed by Swann.
