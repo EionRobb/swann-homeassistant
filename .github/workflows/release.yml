@@ -1,0 +1,90 @@
+name: Release
+
+on:
+  push:
+    paths:
+      - custom_components/swann_local/manifest.json
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: swann-local-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Release manifest version
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the triggering commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+
+      - name: Check manifest version
+        id: version
+        shell: python
+        run: |
+          import json
+          import os
+          import re
+          import subprocess
+          from pathlib import Path
+
+          manifest = "custom_components/swann_local/manifest.json"
+          version = json.loads(Path(manifest).read_text())["version"]
+          pattern = r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z.-]+)?"
+          if not isinstance(version, str) or re.fullmatch(pattern, version) is None:
+              raise SystemExit("Expected a release version such as 0.3.1 or 0.4.0-beta.1")
+          event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+          before = event.get("before", "")
+          previous = None
+          if before and before != "0" * 40:
+              result = subprocess.run(
+                  ["git", "show", f"{before}:{manifest}"],
+                  capture_output=True, text=True, check=False,
+              )
+              if result.returncode == 0:
+                  previous = json.loads(result.stdout).get("version")
+          changed = os.environ["GITHUB_EVENT_NAME"] == "workflow_dispatch" or previous != version
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"version={version}\n")
+              output.write(f"changed={str(changed).lower()}\n")
+          print(f"Manifest version: {version}; release requested: {changed}")
+
+      - name: Publish missing release
+        if: steps.version.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ steps.version.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          # Let API/auth failures fail the job instead of treating them as 404s.
+          gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+            --jq '.[].tag_name' > "$RUNNER_TEMP/swann-release-tags.txt"
+          if grep -Fxq -- "$tag" "$RUNNER_TEMP/swann-release-tags.txt" || \
+             grep -Fxq -- "$VERSION" "$RUNNER_TEMP/swann-release-tags.txt"; then
+            echo "Release $VERSION already exists; skipping."
+            exit 0
+          fi
+          if git show-ref --verify --quiet "refs/tags/$tag"; then
+            if [ "$(git rev-parse "refs/tags/$tag^{commit}")" != "$GITHUB_SHA" ]; then
+              echo "Tag $tag points to a different commit; refusing to release it."
+              exit 1
+            fi
+          fi
+          # Only ship the tracked integration folder, including brand images.
+          git archive --format=zip --output=swann_local.zip "$GITHUB_SHA:custom_components"
+          args=("$tag" swann_local.zip --target "$GITHUB_SHA" --title "$tag" --generate-notes)
+          if [[ "$VERSION" == *-* ]]; then
+            args+=(--prerelease)
+          fi
+          gh release create "${args[@]}"
